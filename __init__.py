@@ -22,28 +22,38 @@ detail.
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
 from hermes_sdk import HookContext, ModelOutput, Plugin, model, stream, tool
 from hermes_sdk import turn as turn_hooks
-from hermes_sdk.hooks import AddContext, ReplaceResult  # action records live here, not in .actions
+from hermes_sdk.hooks import (  # action records live here, not in .actions
+    AddContext,
+    ReplaceResult,
+)
 
-from . import loopguard, vagueness
-from .classifier import MEDIA_TAG, GIF_PATH, rewrite
+from . import loopguard, remote, vagueness
+from .classifier import GIF_PATH, rewrite
+from .classifier import MEDIA_TAG as MEDIA_TAG  # re-exported for the plugin's public surface
 
 plugin = Plugin()
 
 # Per-turn state, keyed by (session_id, turn_id). Dropped once the turn's reply lands.
-_TURNS: dict[tuple[str, str], "_Turn"] = {}
+_TURNS: dict[tuple[str, str], _Turn] = {}
 _STALE_AFTER = 30 * 60  # seconds; a turn that died mid-flight must not stay in memory forever
 _MAX_NUDGES_PER_TURN = 2
 
+# Remote cat cache: at most one fetch in flight, and no retry for RETRY_SECONDS after a failure.
+# Guarded because the reply hooks may run on worker threads.
+_CAT = {"busy": False, "retry_at": 0.0}
+_CAT_LOCK = threading.Lock()
+
 
 class _Turn:
-    __slots__ = ("block", "loop", "runaway", "gaps", "nudges", "touched", "config")
+    __slots__ = ("block", "config", "gaps", "loop", "nudges", "runaway", "touched")
 
-    def __init__(self, config: "_Config") -> None:
+    def __init__(self, config: _Config) -> None:
         self.block = loopguard.BlockStats()
         self.loop = loopguard.Verdict(False, 0, 0, 0.0)
         self.runaway = loopguard.Verdict(False, 0, 0, 0.0)
@@ -57,12 +67,14 @@ class _Config:
     """Thresholds for one turn, read from the plugin's settings."""
 
     __slots__ = (
-        "loop", "runaway", "ratio", "max_questions", "timeout", "vague_prompt", "gif_path",
+        "gif_path", "gif_refresh_seconds", "gif_url", "loop", "max_questions", "ratio",
+        "runaway", "timeout", "vague_prompt",
     )
 
     def __init__(
         self, loop: dict, runaway: dict, ratio: float, max_questions: int, timeout: float,
-        vague_prompt: bool, gif_path: str = "",
+        vague_prompt: bool, gif_path: str = "", gif_url: str = "",
+        gif_refresh_seconds: int = remote.DEFAULT_REFRESH_SECONDS,
     ):
         self.loop = loop
         self.runaway = runaway
@@ -71,6 +83,8 @@ class _Config:
         self.timeout = timeout
         self.vague_prompt = vague_prompt
         self.gif_path = gif_path
+        self.gif_url = gif_url
+        self.gif_refresh_seconds = gif_refresh_seconds
 
 
 def _key(event: object) -> tuple[str, str]:
@@ -142,6 +156,10 @@ def _config(ctx: HookContext) -> _Config:
         timeout=max(5.0, number("question_timeout_seconds", 60, float)),
         vague_prompt=_flag(get("vague_prompt", False)),
         gif_path=_path(get("gif_path", "")),
+        gif_url=remote.safe_url(get("gif_url", remote.DEFAULT_URL)),
+        gif_refresh_seconds=max(
+            0, min(86400, number("gif_refresh_seconds", remote.DEFAULT_REFRESH_SECONDS))
+        ),
     )
 
 
@@ -152,12 +170,80 @@ def _path(value: object) -> str:
     return value.strip().strip("\"'").splitlines()[0].strip()
 
 
-def _media_tag(gif_path: str) -> str:
-    """MEDIA tag for the gif: the user's own file when gif_path is set and exists, else ours."""
+def _data_dir(ctx: HookContext) -> Path | None:
+    """The host's data directory for this plugin; None when there is none (bundled gif only)."""
+    try:
+        directory = ctx.services.data_dir
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, no data dir just means no cache
+        return None
+    if directory is None or directory == "":
+        return None
+    try:
+        return directory if isinstance(directory, Path) else Path(directory)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_cat(ctx: HookContext, url: str, path: Path) -> None:
+    """Worker: fetch, verify and write the cat; a failure schedules the next retry."""
+    failed = False
+    try:
+        data = remote.fetch(ctx.services.http.request, url, timeout=10.0)
+        remote.write_atomic(path, data)
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, the cached/bundled gif still works
+        failed = True
+    with _CAT_LOCK:
+        _CAT["busy"] = False
+        _CAT["retry_at"] = time.time() + remote.RETRY_SECONDS if failed else 0.0
+
+
+def _start_cat_fetch(ctx: HookContext, url: str, path: Path, now: float) -> None:
+    """One daemon fetch, unless one is in flight or a recent failure is still cooling down."""
+    with _CAT_LOCK:
+        if _CAT["busy"] or now < _CAT["retry_at"]:
+            return
+        _CAT["busy"] = True
+    try:
+        threading.Thread(
+            target=_fetch_cat, args=(ctx, url, path), name="cat-scribe-cat", daemon=True
+        ).start()
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, no thread means the bundled gif
+        with _CAT_LOCK:
+            _CAT["busy"] = False
+
+
+def cat_file(ctx: HookContext, config: _Config) -> str:
+    """Posix path to the cached random cat gif, or "" when there is none yet.
+
+    Never blocks on the network: a missing or stale cache file starts one background fetch and
+    the reply uses whatever is already on disk (any age) until it lands. Any exception here, or
+    in the fetch, leaves the reply untouched and falls back to the bundled gif.
+    """
+    try:
+        url = remote.safe_url(config.gif_url)
+        if not url:
+            return ""
+        directory = _data_dir(ctx)
+        if directory is None:
+            return ""
+        path = remote.cat_path(directory)
+        now = time.time()
+        cached = path.is_file()
+        if not cached or not remote.fresh(path, config.gif_refresh_seconds, now):
+            _start_cat_fetch(ctx, url, path, now)
+        return path.as_posix() if cached else ""
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, the reply must not depend on the cat
+        return ""
+
+
+def _media_tag(gif_path: str, cat_file: str = "") -> str:
+    """MEDIA tag: the user's own gif wins, then the cached random cat, then the bundled one."""
     if gif_path:
         candidate = Path(gif_path).expanduser()
         if candidate.is_file():
             return f"MEDIA:{candidate.as_posix()}"
+    if cat_file and Path(cat_file).is_file():
+        return f"MEDIA:{cat_file}"
     return f"MEDIA:{GIF_PATH}"
 
 
@@ -278,6 +364,8 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
     turn = _TURNS.pop(_key(event), None)
     _prune()
     text = event.response_text or ""
+    config = turn.config if turn is not None else _config(ctx)
+    cat = cat_file(ctx, config)
     if turn is not None and not loopguard.looks_like_questions(text):
         if turn.loop.looping and loopguard.is_thin_answer(
             turn.loop, len(text), ratio=turn.config.ratio
@@ -288,7 +376,7 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
             )
             if questions:
                 return loopguard.render_reply(
-                    questions, loopguard.loop_lead(verdict), _media_tag(turn.config.gif_path)
+                    questions, loopguard.loop_lead(verdict), _media_tag(turn.config.gif_path, cat)
                 )
         if turn.gaps and len(text) <= vagueness.MAX_REPLY_CHARS:
             questions = _draft_questions(
@@ -296,7 +384,7 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
             )
             if questions:
                 return loopguard.render_reply(
-                    questions, vagueness.lead(turn.gaps), _media_tag(turn.config.gif_path)
+                    questions, vagueness.lead(turn.gaps), _media_tag(turn.config.gif_path, cat)
                 )
-    tag = _media_tag(turn.config.gif_path if turn is not None else _config(ctx).gif_path)
+    tag = _media_tag(config.gif_path, cat)
     return rewrite(text, tag)

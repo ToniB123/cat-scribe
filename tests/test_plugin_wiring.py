@@ -9,11 +9,20 @@ each handler under its hook name and the tests call those handlers with fake eve
 """
 
 import importlib.util
+import shutil
 import sys
+import tempfile
+import threading
+import time
 import types
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+
+try:  # the suites are plain scripts first; pytest is not a dependency
+    import pytest
+except ImportError:  # pragma: no cover - a plain-script run does not need pytest
+    pytest = None
 
 _PKG = Path(__file__).resolve().parent.parent
 
@@ -77,6 +86,15 @@ HANDLERS = plugin_module.plugin.handlers
 TAG = plugin_module.MEDIA_TAG
 MARK = plugin_module.loopguard.NUDGE_MARK
 
+
+if pytest is not None:
+    @pytest.fixture(autouse=True)
+    def _fresh_plugin_state():
+        """Give every test the same empty state ``_run_all`` sets up for a plain-script run."""
+        plugin_module._TURNS.clear()
+        plugin_module._CAT.update(busy=False, retry_at=0.0)
+        yield
+
 CIRCLING_UNIT = (
     "Hmm, so the endpoint is 11434. Wait, but the config says 18434. Actually, let me re-read "
     "the file. Hold on, maybe it is the other port. Let me check again. But wait — I should be "
@@ -128,11 +146,42 @@ class _Llm:
         return self.reply
 
 
+_MISSING = object()
+
+
 class _Ctx:
-    def __init__(self, settings=None, sessions=None, llm=None):
-        self.services = SimpleNamespace(
+    """A fake ctx.services; data_dir and http are only attached when a test asks for them.
+
+    That mirrors the host: a plugin may run before those services exist, and the plugin must
+    then fall back to the bundled gif instead of raising.
+    """
+
+    def __init__(self, settings=None, sessions=None, llm=None, data_dir=_MISSING,
+                 http=_MISSING):
+        services = SimpleNamespace(
             settings=_Settings(settings), sessions=sessions or _Sessions(), llm=llm or _Llm()
         )
+        if data_dir is not _MISSING:
+            services.data_dir = data_dir
+        if http is not _MISSING:
+            services.http = http
+        self.services = services
+
+
+class _Http:
+    """A fake services.http: records every request and answers with a canned response."""
+
+    def __init__(self, status=200, body=b"GIF89a" + b"\x00" * 32, fails=False):
+        self.status = status
+        self.body = body
+        self.fails = fails
+        self.calls = []
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        if self.fails:
+            raise RuntimeError("network down")
+        return SimpleNamespace(status=self.status, headers={}, body=self.body)
 
 
 def _event(kind, session="s1", turn="t1", **fields):
@@ -400,6 +449,124 @@ def test_gif_path_cannot_smuggle_extra_lines_into_the_tag():
         own.unlink(missing_ok=True)
 
 
+# --- the remote random cat, cached in the plugin's data directory --------------------
+
+def _data_dir_with_cat():
+    """A data dir holding a fresh cat.gif, as a previous background fetch would leave it."""
+    directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
+    cat = directory / "cat.gif"
+    cat.write_bytes(b"GIF89a" + b"\x00" * 32)
+    return directory, cat
+
+
+def test_cached_random_cat_is_used_when_fresh():
+    directory, cat = _data_dir_with_cat()
+    http = _Http()
+    try:
+        ctx = _Ctx(data_dir=directory, http=http)
+        out = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat1", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith("MEDIA:" + cat.as_posix() + "\n\n"), out
+        assert plugin_module.MEDIA_TAG not in out
+        assert http.calls == [], "a fresh cached cat must be used without another fetch"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_gif_path_still_beats_the_cached_random_cat():
+    directory, _cat = _data_dir_with_cat()
+    own = Path(_own_gif())
+    try:
+        ctx = _Ctx(settings={"gif_path": own.as_posix()}, data_dir=directory, http=_Http())
+        out = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat2", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith("MEDIA:" + own.as_posix() + "\n\n"), out
+    finally:
+        own.unlink(missing_ok=True)
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_empty_gif_url_uses_the_bundled_gif():
+    directory, _cat = _data_dir_with_cat()
+    http = _Http()
+    try:
+        ctx = _Ctx(settings={"gif_url": ""}, data_dir=directory, http=http)
+        out = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat3", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith(TAG + "\n\n"), out
+        assert http.calls == [], "an empty gif_url disables the remote cat completely"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_missing_data_dir_or_http_uses_the_bundled_gif():
+    empty = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
+    try:
+        no_http = _Ctx(data_dir=empty)  # a data dir, an empty cache, and no http service
+        out = HANDLERS["transform_llm_output"](
+            no_http, _reply_event("s-cat4", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith(TAG + "\n\n"), out
+
+        no_dir = _Ctx(http=_Http())
+        out = HANDLERS["transform_llm_output"](
+            no_dir, _reply_event("s-cat5", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith(TAG + "\n\n"), out
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
+
+
+def test_a_stale_cache_is_refreshed_on_a_background_thread():
+    directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
+    body = b"GIF89a" + b"\x01" * 32
+    started = threading.Event()
+
+    class _RecordingHttp:
+        def request(self, method, url, timeout=None):
+            started.set()
+            return SimpleNamespace(status=200, headers={}, body=body)
+
+    try:
+        ctx = _Ctx(data_dir=directory, http=_RecordingHttp())
+        out = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat6", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith(TAG + "\n\n"), (
+            "nothing cached yet, so the bundled gif rides along without waiting")
+        assert started.wait(5.0), "the reply hook must have started the fetch in the background"
+
+        cat = directory / "cat.gif"
+        for _ in range(500):
+            if cat.is_file():
+                break
+            time.sleep(0.01)
+        assert cat.is_file() and cat.read_bytes() == body
+
+        quiet = _Ctx(data_dir=directory, http=_Http())
+        out = HANDLERS["transform_llm_output"](
+            quiet, _reply_event("s-cat7", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith("MEDIA:" + cat.as_posix() + "\n\n"), out
+        assert quiet.services.http.calls == [], "the freshly cached cat needs no fetch"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_a_failing_fetch_leaves_the_reply_on_the_bundled_gif():
+    directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
+    http = _Http(fails=True)
+    try:
+        ctx = _Ctx(data_dir=directory, http=http)
+        out = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat8", "t1", "Which folder do you mean?"))
+        assert out is not None and out.startswith(TAG + "\n\n"), (
+            "a failed fetch must never raise out of the hook or change the reply")
+        for _ in range(500):
+            if not plugin_module._CAT["busy"]:
+                break
+            time.sleep(0.01)
+        assert not (directory / "cat.gif").exists()
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def test_settings_drive_the_runaway_gate():
     ctx = _Ctx(settings={"runaway_min_reasoning_chars": 50000})
     _feed_reasoning(circulating(16000), ctx=ctx)
@@ -423,6 +590,7 @@ def _run_all() -> int:
     failed = 0
     for name, fn in tests:
         plugin_module._TURNS.clear()  # every test starts from an empty turn table
+        plugin_module._CAT.update(busy=False, retry_at=0.0)  # ... and no cat fetch cooling down
         try:
             fn()
         except Exception as exc:  # noqa: BLE001 - a wiring test reports anything that breaks

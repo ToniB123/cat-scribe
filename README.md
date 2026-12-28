@@ -36,6 +36,12 @@ Where the tag goes: above the lead-in line that introduces the ask list when the
 "I need a bit more from you" sentence above it doesn't drag the tag to the top), else above the
 question sentence or the cue line. `tell me and I'll …` report-back offers are suppressed.
 
+The gif itself is a random cute cat gif fetched from Cataas (`gif_url`) and cached as
+`cat.gif` in the plugin's data directory; a background thread refreshes it once it is older
+than `gif_refresh_seconds`, so a reply never waits on the network. `gif_path`, when set, still
+overrides it. The bundled `assets/cat-scribe.gif` is the fallback whenever nothing has been
+fetched yet or the fetch fails.
+
 The desktop renders the tag where it sits in the text — a block-level image card, never
 inline — so the tag is a line of its own directly above the lead-in line
 (`... so the options are:` / `Before I move anything, tell me:`) or the question paragraph,
@@ -49,20 +55,26 @@ sits flush against the text every time, cached or not.
 
 ## Privacy and security
 
-- No network code, no file writes, no subprocesses, no third-party dependencies: the plugin
+- No network code of its own, no subprocesses, no third-party dependencies: the plugin
   imports the standard library plus `hermes_sdk` only, keeps per-turn state in memory (counters
-  keyed by session/turn, pruned at 64 entries / 30 minutes) and logs nothing.
-- The only outbound call is one extra `llm.complete` to the model you have already configured,
-  and only when a loop or vague-prompt trigger fires. It sends the user's last message
-  (≤ 1200 chars), the agent's unsent draft (≤ 1500 chars) and a one-line situation string, and
-  asks for at most 5 questions. If it fails, the reply is left exactly as it was.
+  keyed by session/turn, pruned at 64 entries / 30 minutes), writes only the cached cat file in
+  its data directory, and logs nothing.
+- The only network request the plugin makes is one HTTPS GET to the configured `gif_url`
+  (default cataas.com, no query parameters beyond the URL itself, no cookies, no user text, a
+  10 s timeout, an 8 MB cap and a GIF magic-byte check before the bytes are written). It goes
+  through Hermes' own `services.http`, so Hermes' fetch policy applies. `gif_url: ""` turns it
+  off completely.
+- The only outbound model call is one extra `llm.complete` to the model you have already
+  configured, and only when a loop or vague-prompt trigger fires. It sends the user's last
+  message (≤ 1200 chars), the agent's unsent draft (≤ 1500 chars) and a one-line situation
+  string, and asks for at most 5 questions. If it fails, the reply is left exactly as it was.
 - Drafted questions are plain text: `MEDIA:` directives, markdown images, HTML tags and URLs are
   stripped, and each question is capped at 200 chars, before they reach the reply.
 - `vague_prompt` is off by default; its note is appended to the user's own message through
   `AddContext`, never to the system prompt.
-- `gif_path`, when set, is the only path the plugin ever puts in a `MEDIA:` tag: it must exist
-  on disk (checked) and is stripped of quotes and newlines before use; anything else falls back
-  to the bundled gif.
+- A `MEDIA:` tag only ever names one of three local paths: your configured `gif_path` (which
+  must exist on disk, checked, and is stripped of quotes and newlines before use), the cached
+  `cat.gif` in the plugin's data directory, or the bundled gif — in that order.
 
 ## Settings
 
@@ -80,7 +92,9 @@ sits flush against the text every time, cached or not.
 | `runaway_min_density` | `1.9` | runaway gate: self-corrections per 1000 chars |
 | `max_questions` | `5` | most questions per turn (capped at 5) |
 | `question_timeout_seconds` | `60` | timeout for the question-drafting call |
-| `gif_path` | `""` (bundled gif) | path to your own gif, absolute or `~/...`; a path that does not exist falls back to the bundled one |
+| `gif_path` | `""` (bundled gif) | path to your own gif, absolute or `~/...`; wins over the remote cat, and a path that does not exist falls back to the cached or bundled one |
+| `gif_url` | `https://cataas.com/cat/gif` | HTTPS endpoint for a random cute cat gif; empty (or non-https) disables the remote cat and uses the bundled gif |
+| `gif_refresh_seconds` | `600` | how old the cached cat may get (0-86400) before a background refresh fetches a new one |
 
 `plugins.stream_reasoning_deltas: true` is required for the loop guard (the only way a plugin
 sees reasoning).
@@ -93,12 +107,13 @@ sees reasoning).
 - `loopguard.py` — counters, gates, nudge and question rendering
 - `vagueness.py` — missing-detail detection, note and situation text
 - `classifier.py` — gif decision (pure logic, no Hermes imports)
+- `remote.py` — random-cat fetch, validation and atomic cache write (pure logic, no Hermes imports)
 - `assets/cat-scribe.gif` — 420×420, 19 frames, 160 ms/frame (3.04 s loop), 128 colours, ~1.6 MB
   (recipe: frame → `resize((N,N), LANCZOS)` → `quantize(colors=128, MEDIANCUT, dither=NONE)` →
   `duration=160, loop=0, optimize=True, disposal=2`; N=176 gave 294 KB, N=320 899 KB, N=420 1.6 MB)
 - `tests/test_clarifying_gif.py`, `tests/test_loopguard.py`, `tests/test_vagueness.py`,
-  `tests/test_plugin_wiring.py` — self-running: `python tests/<name>.py` (plain pytest would
-  import this package's `__init__.py`, which needs `hermes_sdk`)
+  `tests/test_remote_gif.py`, `tests/test_plugin_wiring.py` — self-running:
+  `python tests/<name>.py` (pytest also collects and runs them)
 
 ## Manage
 
