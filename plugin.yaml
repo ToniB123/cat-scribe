@@ -1,0 +1,67 @@
+name: cat-scribe
+version: "1.0.0"
+description: >-
+  Ask the user instead of guessing, and add the cat-scribe gif when asking. Works with any
+  model: a model thinking in circles (reasoning counted, then nudged to stop and ask at most 5
+  questions); optionally (vague_prompt, off by default) a user message missing key details
+  ("go to the folder at, ...", "the four types are: int, string, char"), which appends a short
+  note telling the model to pause and ask up to 5 questions; and replies that already ask a
+  clarifying question.
+author: tonib
+license: MIT
+tags: [persona, gif, cat-scribe, reply-transform, loop-guard, reasoning, vague-prompt]
+provides_hooks:
+  - on_stream_delta
+  - on_stream_start
+  - pre_llm_call
+  - transform_llm_output
+  - transform_tool_result
+config_schema:
+  vague_prompt:
+    type: bool
+    default: false
+    description: >-
+      Opt-in. Append a short note to a user message that is missing key details, telling the
+      model to ask up to max_questions instead of guessing. Adds a little context on those turns.
+  min_reasoning_chars:
+    type: int
+    default: 8000
+    description: Reasoning block length (chars) before a turn can be replaced with questions.
+  min_restarts:
+    type: int
+    default: 16
+    description: Self-correction markers ("Wait,", "Hmm", "actually,", "let me reconsider"...) needed in the block.
+  min_density:
+    type: float
+    default: 1.6
+    description: Self-corrections per 1000 characters of reasoning.
+  min_thrash_ratio:
+    type: float
+    default: 10
+    description: Reasoning chars per reply char below which the model is judged to have worked it out (no replacement).
+  runaway_min_reasoning_chars:
+    type: int
+    default: 14000
+    description: Mid-turn nudge fires only past this block length.
+  runaway_min_restarts:
+    type: int
+    default: 30
+    description: Mid-turn nudge fires only past this many self-corrections in one block.
+  runaway_min_density:
+    type: float
+    default: 1.9
+    description: Mid-turn nudge fires only past this many self-corrections per 1000 chars.
+  max_questions:
+    type: int
+    default: 5
+    description: Most questions the agent may put to the user (capped at 5).
+  gif_path:
+    type: str
+    default: ""
+    description: >-
+      Optional path to your own gif (absolute, or ~/...). Empty uses the bundled gif; a path that
+      does not exist falls back to the bundled gif too.
+  question_timeout_seconds:
+    type: int
+    default: 60
+    description: Timeout for drafting the questions when a trigger fires.
