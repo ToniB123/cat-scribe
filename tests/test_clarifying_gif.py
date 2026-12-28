@@ -17,7 +17,7 @@ _spec = importlib.util.spec_from_file_location("cat_scribe_classifier", _PKG / "
 classifier = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(classifier)
 
-TAG = "MEDIA:C:/Users/you/AppData/Local/hermes/plugin-data/cat-scribe/cat-420.gif"
+TAG = "MEDIA:C:/Users/you/AppData/Local/hermes/plugin-data/cat-scribe/cat-200.gif"
 
 ASK_LIST = "I don't have a referent for \"it\" — this is a fresh conversation with no prior context, and there are several recent folders that could be the target (e.g. `calendar-test-1/2/3`, `live-fractal-generator/`, `Custom Office Templates/`, etc.).\n\nBefore I move anything, tell me:\n\n1. **Which item** — a folder or file, and its path (or just its name if it's in a folder I can find).\n2. **Where \"the other folder\"** is — give me the destination path (or name + parent folder).\n3. What the **old backup** should be named, if you have a preference (e.g. `foo.bak`, `foo-2026-12-28`, `foo.old`).\n\nIf you want, I can also list the modification times of the most recently touched items so we can pin down what changed just before now."
 
@@ -70,7 +70,7 @@ def test_ordinary_replies_are_left_alone():
 def test_report_with_a_tell_me_and_i_will_offer_is_not_a_clarifying_ask():
     report = (
         "Both done — cat-scribe v1.4.1.\n\n"
-        "**Gif above the reply**\n\n- the tag is written as the reply's first line.\n\n"
+        "**Gif at the end of the reply**\n\n- the tag is written as the reply's last line.\n\n"
         "Not checked on screen: how the desktop shows the rewrite mid-stream. "
         "If you see a flicker in the app, tell me and I'll look at it."
     )
@@ -78,13 +78,14 @@ def test_report_with_a_tell_me_and_i_will_offer_is_not_a_clarifying_ask():
     assert classifier.rewrite(report, TAG) is None
 
 
-def test_rewrite_puts_the_tag_right_above_the_question_list():
+def test_rewrite_puts_the_tag_at_the_end_of_the_reply():
     out = classifier.rewrite(ASK_LIST, TAG)
     assert out is not None
-    intro, rest = ASK_LIST.split("\n\nBefore I move anything, tell me:", 1)
-    expected = intro + "\n\n" + TAG + "\n\nBefore I move anything, tell me:" + rest
-    assert out == expected, "the gif sits directly above the lead-in of the questions"
+    assert out == ASK_LIST.strip() + "\n\n" + TAG, "the gif is the last thing in the reply"
+    assert out.endswith(TAG)
     assert classifier.deliverable(out, TAG)
+    assert not classifier.deliverable(TAG + "\n\n" + ASK_LIST.strip(), TAG), (
+        "a tag anywhere but the end is not deliverable")
 
 
 def test_rewrite_returns_none_for_a_non_clarifying_reply():
@@ -96,7 +97,7 @@ def test_glued_model_tag_is_repaired_not_duplicated():
     out = classifier.rewrite(ASK_GLUED, TAG)
     assert out is not None
     assert out.count(TAG) == 1
-    assert (TAG + "\n\nIs it `hermes-local.sh`") in out, "the gif goes above the question paragraph"
+    assert out.endswith(TAG), "the gif goes at the very end of the reply"
     assert classifier.deliverable(out, TAG)
 
 
@@ -134,12 +135,13 @@ def test_an_options_list_ending_in_a_decision_question_gets_no_gif():
     assert classifier.rewrite(ROUTINE_CHOICES_REPLY, TAG) is None
 
 
-def test_a_genuine_ask_that_has_a_list_keeps_the_tag_above_its_lead_in():
-    # The list alone never triggers the gif; the missing-info cue does, and the tag lands on
-    # the lead-in line.
+def test_a_genuine_ask_that_has_a_list_keeps_the_tag_at_the_end():
+    # The list alone never triggers the gif; the missing-info cue does, and the gif still goes
+    # after everything the model wrote, never inside the list or above its lead-in.
     out = classifier.rewrite(ASK_LIST, TAG)
     assert out is not None
-    assert (TAG + "\n\nBefore I move anything, tell me:") in out
+    assert out.endswith(TAG)
+    assert out == ASK_LIST.strip() + "\n\n" + TAG
     assert classifier.deliverable(out, TAG)
 
 
@@ -158,34 +160,60 @@ def test_ask_buried_early_in_a_report_does_not_count():
     assert not classifier.is_clarifying_ask(text)
 
 
-def test_rewrite_without_a_tag_leaves_the_reply_alone():
-    assert classifier.rewrite(ASK_LIST, "") is None, "no gif available: the reply is untouched"
-    assert classifier.rewrite(ASK_GLUED, "") is None, "an existing model-written tag is not stripped"
-    out = classifier.rewrite(ASK_LIST, TAG)
-    assert out is not None and TAG in out, "a known tag is still placed above the ask"
-    assert classifier.deliverable(out, TAG)
+def test_rewrite_without_a_tag_removes_a_cat_gif_tag():
+    # The model followed its SOUL.md rule and wrote the tag itself: with the gif off (or
+    # nothing cached) that stale tag must not survive.
+    text = "Which folder do you mean?\n\n" + TAG
+    out = classifier.rewrite(text, "")
+    assert out == "Which folder do you mean?"
+    assert "MEDIA:" not in out
+
+    glued = classifier.rewrite(ASK_GLUED, "")
+    assert glued is not None
+    assert "MEDIA:" not in glued
+    assert glued == ASK_GLUED.replace(
+        "\n\nMEDIA:C:/Users/you/AppData/Local/hermes/assets/cat-420.gif\n\n", "\n\n")
+    assert classifier.rewrite(ASK_LIST, "") is None, "no cat tag: the reply is untouched"
 
 
-def test_model_emitted_tag_from_soul_rule_is_moved_above_the_questions():
+def test_rewrite_without_a_tag_leaves_another_media_tag_alone():
+    text = "Which folder do you mean?\n\nMEDIA:C:/Users/you/chart.png"
+    assert classifier.rewrite(text, "") is None, "the user's own image tag is not ours to remove"
+    mixed = "Which folder do you mean?\n\nMEDIA:C:/Users/you/chart.png\n\nMEDIA:" + TAG
+    out = classifier.rewrite(mixed, "")
+    assert out is not None and "MEDIA:C:/Users/you/chart.png" in out and TAG not in out
+
+
+def test_strip_cat_tags_keeps_images_that_are_not_ours():
+    prefix = "MEDIA:C:/Users/you/AppData/Local/hermes/plugin-data/cat-scribe/"
+    for name in ("cat-200.gif", "cat-420.gif", "cat-scribe.gif", "confused-cat.gif"):
+        text = "Which folder?\n\nMEDIA:" + prefix + name
+        assert classifier.strip_cat_tags(text) == "Which folder?", name
+    assert classifier.strip_cat_tags("Which folder?\n\nMEDIA:C:/some/cat-scribe/other.gif") == (
+        "Which folder?"), "anything under the plugin directory is ours"
+    assert classifier.strip_cat_tags("Which folder?\n\nMEDIA:C:/Users/you/chart.png") == (
+        "Which folder?\n\nMEDIA:C:/Users/you/chart.png"), "the user's chart survives untouched"
+
+
+def test_model_emitted_tag_from_soul_rule_is_moved_to_the_end():
     soul_path = "C:/Users/you/AppData/Local/hermes/assets/cat-420.gif"
     text = ASK_LIST + "\n\nMEDIA:" + soul_path
-    assert not classifier.deliverable(text, TAG), "a trailing tag puts the gif after the text"
     out = classifier.rewrite(text, TAG)
     assert out is not None
     assert out.count(TAG) == 1, "one gif, never the model's copy plus ours"
     assert out == classifier.with_tag(ASK_LIST, TAG)
     assert not out.startswith(TAG), "not pinned to the top of a long report"
+    assert out.endswith(TAG)
     assert classifier.deliverable(out, TAG)
 
 
-def test_tag_lands_above_a_could_you_fill_in_lead_in():
-    # The explaining sentence carries a cue too ("I need a bit more from you"); the lead-in
-    # that introduces the list is where the ask actually starts, so the tag goes there.
+def test_tag_lands_at_the_end_of_a_could_you_fill_in_reply():
+    # The explaining sentence carries a cue too ("I need a bit more from you"), but whatever
+    # the reply's shape, the gif is simply appended after everything else.
     out = classifier.rewrite(ASK_FILLIN, TAG)
-    assert out == ASK_FILLIN.replace(
-        "\n\nCould you fill in:",
-        "\n\n" + TAG + "\n\nCould you fill in:",
-    )
+    assert out == ASK_FILLIN.strip() + "\n\n" + TAG
+    assert out.endswith(TAG)
+    assert classifier.deliverable(out, TAG)
 
 def _run_all() -> int:
     tests = [(name, fn) for name, fn in sorted(globals().items())

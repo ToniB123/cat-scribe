@@ -20,6 +20,8 @@ prompt adds one short note, only when its setting is on and the message really i
 detail.
 """
 
+# ruff: noqa: N999 -- the directory name is the Hermes plugin's name, hyphen and all.
+
 from __future__ import annotations
 
 import threading
@@ -32,6 +34,13 @@ from hermes_sdk.hooks import (  # action records live here, not in .actions
     AddContext,
     ReplaceResult,
 )
+
+if not __package__:
+    # Imported as a bare file (a test runner collecting this directory treats it as a
+    # package root and loads __init__.py on its own): make the sibling imports below work.
+    __package__ = __name__
+    __spec__ = None
+    __path__ = [str(Path(__file__).resolve().parent)]
 
 from . import loopguard, remote, vagueness
 from .classifier import rewrite
@@ -66,14 +75,15 @@ class _Config:
     """Thresholds for one turn, read from the plugin's settings."""
 
     __slots__ = (
-        "gif_path", "gif_refresh_seconds", "gif_url", "loop", "max_questions", "ratio",
-        "runaway", "timeout", "vague_prompt",
+        "gif_enabled", "gif_path", "gif_refresh_seconds", "gif_url", "loop", "max_questions",
+        "ratio", "runaway", "timeout", "vague_prompt",
     )
 
     def __init__(
         self, loop: dict, runaway: dict, ratio: float, max_questions: int, timeout: float,
         vague_prompt: bool, gif_path: str = "", gif_url: str = "",
         gif_refresh_seconds: int = remote.DEFAULT_REFRESH_SECONDS,
+        gif_enabled: bool = True,
     ):
         self.loop = loop
         self.runaway = runaway
@@ -84,6 +94,7 @@ class _Config:
         self.gif_path = gif_path
         self.gif_url = gif_url
         self.gif_refresh_seconds = gif_refresh_seconds
+        self.gif_enabled = gif_enabled
 
 
 def _key(event: object) -> tuple[str, str]:
@@ -154,6 +165,7 @@ def _config(ctx: HookContext) -> _Config:
         max_questions=max(1, min(loopguard.MAX_QUESTIONS, number("max_questions", 5))),
         timeout=max(5.0, number("question_timeout_seconds", 60, float)),
         vague_prompt=_flag(get("vague_prompt", False)),
+        gif_enabled=_flag(get("gif_enabled", True)),
         gif_path=_path(get("gif_path", "")),
         gif_url=remote.safe_url(get("gif_url", remote.DEFAULT_URL)),
         gif_refresh_seconds=max(
@@ -218,6 +230,8 @@ def cat_file(ctx: HookContext, config: _Config) -> str:
     the reply uses whatever is already on disk (any age) until it lands. Any exception here, or
     in the fetch, leaves the reply untouched and without a gif.
     """
+    if not config.gif_enabled:
+        return ""
     try:
         url = remote.safe_url(config.gif_url)
         if not url:
@@ -364,8 +378,11 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
     _prune()
     text = event.response_text or ""
     config = turn.config if turn is not None else _config(ctx)
-    cat = cat_file(ctx, config)
-    tag = _media_tag(config.gif_path, cat)
+    if config.gif_enabled:
+        cat = cat_file(ctx, config)
+        tag = _media_tag(config.gif_path, cat)
+    else:
+        tag = ""
     if turn is not None and not loopguard.looks_like_questions(text):
         if turn.loop.looping and loopguard.is_thin_answer(
             turn.loop, len(text), ratio=turn.config.ratio

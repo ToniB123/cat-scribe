@@ -148,7 +148,7 @@ def nudge_text(verdict: Verdict, *, max_questions: int = MAX_QUESTIONS) -> str:
     )
 
 
-_LINE_PREFIX = re.compile(r"^\s*(?:[-*•–—]|\(?\d+\s*[.)\]:]|Q\d+\s*[:.)]|Question\s*\d*\s*[:.)])\s*", re.I)
+_LINE_PREFIX = re.compile(r"^\s*(?:[-*•–—]|\(?\d+\s*[.)\]:]|Q\d+\s*[:.)]|Question\s*\d*\s*[:.)])\s*", re.IGNORECASE)
 
 
 # Model-drafted questions end up in the reply text, where the desktop renders MEDIA directives and
@@ -205,15 +205,15 @@ def loop_situation(verdict: Verdict) -> str:
 
 
 def render_reply(questions: list[str], lead: str, tag: str) -> str:
-    """The reply shown instead of a guessed answer: the gif above the lead and questions.
+    """The reply shown instead of a guessed answer: the gif at the very end, after everything.
 
-    With no gif available (``tag`` empty) the questions stand on their own, with no leading
-    blank lines.
+    With no gif available (``tag`` empty) the questions stand on their own, with no trailing
+    blank line.
     """
     numbered = "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
     if not tag:
         return f"{lead}\n\n{numbered}"
-    return f"{tag}\n\n{lead}\n\n{numbered}"
+    return f"{lead}\n\n{numbered}\n\n{tag}"
 
 
 QUESTION_SYSTEM = (

@@ -60,8 +60,12 @@ _SUPPRESS = re.compile(
 
 # Any MEDIA directive (whatever the path), so a model-emitted tag from the SOUL.md rule is
 # never duplicated, and a badly placed one is normalised instead of left glued inline.
-_ANY_MEDIA = re.compile(r"MEDIA:\s*\S+\.\w{2,5}", re.IGNORECASE)
+_ANY_MEDIA = re.compile(r"MEDIA:\s*(?P<path>\S+\.\w{2,5})", re.IGNORECASE)
 _CLEAN_TAG_LINE = re.compile(r"^MEDIA:\s*\S+\.\w{2,5}$", re.IGNORECASE)
+
+# The gifs this plugin can point at: the cached random cat (either size, so an upgraded cache
+# name is still recognised), the bundled names, and anything under the plugin's own directory.
+_CAT_GIFS = frozenset({"cat-200.gif", "cat-420.gif", "cat-scribe.gif", "confused-cat.gif"})
 
 
 def _tail(text: str) -> str:
@@ -91,10 +95,10 @@ def is_clarifying_ask(text: str) -> bool:
 
 
 def deliverable(text: str, tag: str) -> bool:
-    """True when the tag already sits where :func:`with_tag` would put it.
+    """True when the tag already sits at the end of the reply, where :func:`with_tag` puts it.
 
-    The desktop renders the tag where it appears in the reply text, as a block-level image
-    card (never inline), so the gif is placed directly above the closing ask block.
+    The gif is the last thing in the reply, on its own line after everything else, so the
+    desktop's reserved frame never leaves a gap in the middle of the text.
     """
     bare = _strip_tags(text)
     return bool(bare) and with_tag(bare, tag) == text.strip()
@@ -106,79 +110,47 @@ def _strip_tags(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", stripped).strip()
 
 
-# A markdown list item: numbered ("1.") or bulleted ("-", "*").
-_LIST_ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*+•])\s+\S")
+def _is_cat_gif(path: str) -> bool:
+    """True when a MEDIA path is one of our cat gifs (not the user's own image)."""
+    normalized = path.replace("\\", "/").lower()
+    return (
+        normalized.rsplit("/", 1)[-1] in _CAT_GIFS
+        or "/cat-scribe/" in normalized
+    )
 
 
-def _ask_start(text: str) -> int | None:
-    """Offset of the line that opens the closing ask, or None when nothing looks like one.
-
-    The first ask-shaped line in the tail: a lead-in ending in ":" that introduces a list
-    ("... so the options are:"), an explicit request for information, or a question sentence.
-    """
-    lines = text.splitlines(keepends=True)
-    offsets = []
-    pos = 0
-    for line in lines:
-        offsets.append(pos)
-        pos += len(line)
-
-    window = max(0, len(text) - TAIL_CHARS)
-    start = next((i for i, o in enumerate(offsets) if o >= window), len(lines))
-    lead_ins, questions, cues = [], [], []
-    for i in range(start, len(lines)):
-        stripped = lines[i].strip()
-        if not stripped:
-            continue
-        lower = stripped.lower()
-        following = next((rest.strip() for rest in lines[i + 1:] if rest.strip()), "")
-        if stripped.endswith(":") and _LIST_ITEM.match(following):
-            lead_ins.append(i)
-        elif "?" in stripped and _ASK_WORD.search(lower) and not _SUPPRESS.search(lower):
-            questions.append(i)
-        elif _REQUEST_CUE.search(lower):
-            cues.append(i)
-    # A lead-in that introduces a list is the strongest marker of where the ask begins, and
-    # the last one is the closing ask ("... so the options are:"); a plain cue often appears
-    # earlier, in the sentence that explains why the agent is asking at all.
-    picked = lead_ins[-1:] or questions[:1] or cues[:1]
-    return offsets[_block_start(lines, offsets, picked[0])] if picked else None
+def _has_cat_tag(text: str) -> bool:
+    """True when ``text`` carries a MEDIA tag pointing at one of our cat gifs."""
+    return any(_is_cat_gif(match.group("path")) for match in _ANY_MEDIA.finditer(text))
 
 
-def _block_start(lines: list[str], offsets: list[int], index: int) -> int:
-    """Line index that starts the block holding ``index`` (the whole list, plus its lead-in)."""
-    first = index
-    if _LIST_ITEM.match(lines[index].strip()):
-        while first > 0 and _LIST_ITEM.match(lines[first - 1].strip()):
-            first -= 1
-        above = first - 1
-        while above >= 0 and not lines[above].strip():
-            above -= 1
-        if above >= 0 and lines[above].strip().endswith(":"):
-            return above
-        return first
-    while first > 0 and lines[first - 1].strip():
-        first -= 1
-    return first
+def strip_cat_tags(text: str) -> str:
+    """Drop our own cat gif tags, leaving every other MEDIA tag (a user's image) untouched."""
+    stripped = _ANY_MEDIA.sub(
+        lambda match: "" if _is_cat_gif(match.group("path")) else match.group(0), text
+    )
+    return re.sub(r"\n{3,}", "\n\n", stripped).strip()
 
 
 def with_tag(text: str, tag: str) -> str:
-    """The tag on its own line directly above the closing ask block."""
+    """The tag on its own line at the very end of the reply, after everything else."""
     body = text.strip()
-    start = _ask_start(body) or 0
-    head = body[:start].rstrip()
-    tail = body[start:]
-    return f"{head}\n\n{tag}\n\n{tail}" if head else f"{tag}\n\n{tail}"
+    return f"{body}\n\n{tag}"
 
 
 def rewrite(text: str, tag: str) -> str | None:
-    """Return the reply with the gif tag above its ask block, or None to leave it alone.
+    """Return the reply with the gif tag at its end, or None to leave it alone.
 
-    With no gif available (``tag`` empty) the reply is never touched: any tag the model wrote
-    itself stays exactly where it is.
+    With no gif available (``tag`` empty) a cat gif tag the model wrote is removed; every
+    other MEDIA tag is left exactly where it is. With a gif, only a clarifying ask is touched.
     """
-    if not text or not tag:
+    if not text:
         return None
+    if not tag:
+        if not _has_cat_tag(text):
+            return None
+        cleaned = strip_cat_tags(text)
+        return None if cleaned == text.strip() else cleaned
     bare = _strip_tags(text)
     if not is_clarifying_ask(bare):
         return None

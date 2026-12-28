@@ -78,7 +78,7 @@ def _count_mismatch(prompt: str) -> Gap | None:
         if stated < 2:
             continue
         line = prompt[match.end():].split("\n", 1)[0]
-        head, colon, listed = line.partition(":")
+        _head, colon, listed = line.partition(":")
         if not colon:
             continue  # no enumeration, just a number in a sentence
         items = _items(listed)

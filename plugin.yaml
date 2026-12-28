@@ -1,5 +1,5 @@
 name: cat-scribe
-version: "1.2.0"
+version: "1.3.0"
 description: >-
   Ask the user instead of guessing, and add the cat-scribe gif when asking. Works with any
   model: a model thinking in circles (reasoning counted, then nudged to stop and ask at most 5
@@ -7,7 +7,7 @@ description: >-
   ("go to the folder at, ...", "the four types are: int, string, char"), which appends a short
   note telling the model to pause and ask up to 5 questions; and replies that already ask a
   clarifying question.
-author: tonib
+author: ToniB123
 license: MIT
 tags: [persona, gif, cat-scribe, reply-transform, loop-guard, reasoning, vague-prompt]
 provides_hooks:
@@ -55,6 +55,12 @@ config_schema:
     type: int
     default: 5
     description: Most questions the agent may put to the user (capped at 5).
+  gif_enabled:
+    type: bool
+    default: true
+    description: >-
+      Master switch for the gif. Off means no fetch at all and no gif in any reply (a cat gif
+      tag the model wrote itself is removed too).
   gif_path:
     type: str
     default: ""
@@ -64,12 +70,12 @@ config_schema:
       all and the reply is plain text.
   gif_url:
     type: str
-    default: "https://cataas.com/cat/gif?width=420&height=420"
+    default: "https://cataas.com/cat/gif?width=200&height=200"
     description: >-
-      HTTPS endpoint for a random cute cat gif, fetched on a background thread and cached in
-      the plugin's data directory. The default asks Cataas for a 420x420 square so the gif
-      fills the desktop's reserved 4:3 frame with no gap under it. Empty (or a non-https value)
-      disables the remote cat.
+      HTTPS endpoint a random cute cat gif is fetched from, fetched on a background thread and
+      cached in the plugin's data directory. The default asks Cataas for a 200x200 square and
+      the gif is shown at the end of the reply. Empty (or a non-https value) disables the
+      remote cat.
   gif_refresh_seconds:
     type: int
     default: 600

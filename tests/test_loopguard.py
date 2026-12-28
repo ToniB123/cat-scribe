@@ -261,23 +261,28 @@ def test_looks_like_questions():
 
 # --- the reply shown instead of the guess ---------------------------------------
 
-def test_render_reply_numbers_questions_and_puts_the_gif_tag_first():
+def test_render_reply_numbers_questions_and_puts_the_gif_tag_last():
     verdict = loopguard.Verdict(True, 22552, 70, 3.1)
-    tag = "MEDIA:C:/some/where/cat-420.gif"
+    tag = "MEDIA:C:/some/where/cat-200.gif"
+    lead = loopguard.loop_lead(verdict)
     reply = loopguard.render_reply(
-        ["Which folder do you mean?", "Where should it go?"], loopguard.loop_lead(verdict), tag
+        ["Which folder do you mean?", "Where should it go?"], lead, tag
     )
     lines = reply.splitlines()
-    assert lines[0] == tag and lines[1] == "", "the gif sits above the text, alone on its line"
+    assert lines[-1] == tag and lines[-2] == "", "the gif sits at the end, alone on its line"
+    assert reply.endswith(tag)
     assert "22,552" in reply and "70" in reply
     assert "1. Which folder do you mean?" in reply
     assert "2. Where should it go?" in reply
+    assert reply == lead + "\n\n1. Which folder do you mean?\n2. Where should it go?\n\n" + tag
 
 
-def test_render_reply_without_a_tag_has_no_leading_blank_lines():
+def test_render_reply_without_a_tag_is_unchanged_and_has_no_trailing_blank_line():
     reply = loopguard.render_reply(["a?", "b?"], "Lead:", "")
     assert reply == "Lead:\n\n1. a?\n2. b?"
     assert not reply.startswith("\n")
+    assert not reply.endswith("\n")
+    assert reply == loopguard.render_reply(["a?", "b?"], "Lead:", "")
 
 
 def test_question_prompt_carries_request_draft_and_numbers():

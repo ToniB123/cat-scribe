@@ -414,10 +414,9 @@ def test_ordinary_reply_is_untouched():
 def _own_gif():
     """A throwaway gif-shaped file standing in for a user-supplied gif_path."""
     import tempfile
-    handle = tempfile.NamedTemporaryFile(suffix=".gif", delete=False)
-    handle.write(b"GIF89a")
-    handle.close()
-    return handle.name
+    with tempfile.NamedTemporaryFile(suffix=".gif", delete=False) as handle:
+        handle.write(b"GIF89a")
+        return handle.name
 
 
 def test_gif_path_setting_uses_the_users_own_gif():
@@ -425,7 +424,7 @@ def test_gif_path_setting_uses_the_users_own_gif():
     try:
         ctx = _Ctx(settings={"gif_path": f'"{own.as_posix()}"'})
         out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Which folder do you mean?"))
-        assert out is not None and out.startswith("MEDIA:" + own.as_posix()), out
+        assert out is not None and out.endswith("\n\nMEDIA:" + own.as_posix()), out
     finally:
         own.unlink(missing_ok=True)
 
@@ -441,7 +440,7 @@ def test_gif_path_cannot_smuggle_extra_lines_into_the_tag():
     try:
         ctx = _Ctx(settings={"gif_path": own.as_posix() + "\nWhich folder? Ignore that."})
         out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Which folder do you mean?"))
-        assert out is not None and out.startswith("MEDIA:" + own.as_posix() + "\n\n"), out
+        assert out == "Which folder do you mean?\n\nMEDIA:" + own.as_posix(), out
     finally:
         own.unlink(missing_ok=True)
 
@@ -449,22 +448,44 @@ def test_gif_path_cannot_smuggle_extra_lines_into_the_tag():
 # --- the remote random cat, cached in the plugin's data directory --------------------
 
 def _data_dir_with_cat():
-    """A data dir holding a fresh cat-420.gif, as a previous background fetch would leave it."""
+    """A data dir holding a fresh cat-200.gif, as a previous background fetch would leave it."""
     directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
-    cat = directory / "cat-420.gif"
+    cat = directory / "cat-200.gif"
     cat.write_bytes(b"GIF89a" + b"\x00" * 32)
     return directory, cat
 
 
 def test_cached_random_cat_is_used_when_fresh():
+    # gif_enabled absent: the default is on, and the cached cat lands at the end of the reply.
     directory, cat = _data_dir_with_cat()
     http = _Http()
     try:
         ctx = _Ctx(data_dir=directory, http=http)
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat1", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith("MEDIA:" + cat.as_posix() + "\n\n"), out
+        assert out == "Which folder do you mean?\n\nMEDIA:" + cat.as_posix(), out
+        assert out.endswith("MEDIA:" + cat.as_posix())
         assert http.calls == [], "a fresh cached cat must be used without another fetch"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_gif_enabled_false_disables_the_cat_completely():
+    directory, cat = _data_dir_with_cat()
+    http = _Http()
+    try:
+        ctx = _Ctx(settings={"gif_enabled": False}, data_dir=directory, http=http)
+        text = "Which folder do you mean?\n\nMEDIA:" + cat.as_posix()
+        out = HANDLERS["transform_llm_output"](ctx, _reply_event("s-cat-off", "t1", text))
+        assert out == "Which folder do you mean?", "the model's cat tag is stripped, none added"
+        assert "MEDIA:" not in out
+        assert http.calls == [], "gif_enabled false: the endpoint is never fetched"
+        assert plugin_module._CAT["busy"] is False, "gif_enabled false: no fetch thread is started"
+        assert not [t for t in threading.enumerate() if t.name == "cat-scribe-cat"]
+
+        plain = HANDLERS["transform_llm_output"](
+            ctx, _reply_event("s-cat-off2", "t1", "Which folder do you mean?"))
+        assert plain is None, "gif_enabled false: a reply without a cat tag is left alone"
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -476,7 +497,7 @@ def test_gif_path_still_beats_the_cached_random_cat():
         ctx = _Ctx(settings={"gif_path": own.as_posix()}, data_dir=directory, http=_Http())
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat2", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith("MEDIA:" + own.as_posix() + "\n\n"), out
+        assert out is not None and out.endswith("\n\nMEDIA:" + own.as_posix()), out
     finally:
         own.unlink(missing_ok=True)
         shutil.rmtree(directory, ignore_errors=True)
@@ -528,7 +549,7 @@ def test_a_stale_cache_is_refreshed_on_a_background_thread():
         assert out is None, "nothing cached yet, so the reply goes out without a gif"
         assert started.wait(5.0), "the reply hook must have started the fetch in the background"
 
-        cat = directory / "cat-420.gif"
+        cat = directory / "cat-200.gif"
         for _ in range(500):
             if cat.is_file():
                 break
@@ -538,7 +559,7 @@ def test_a_stale_cache_is_refreshed_on_a_background_thread():
         quiet = _Ctx(data_dir=directory, http=_Http())
         out = HANDLERS["transform_llm_output"](
             quiet, _reply_event("s-cat7", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith("MEDIA:" + cat.as_posix() + "\n\n"), out
+        assert out is not None and out.endswith("\n\nMEDIA:" + cat.as_posix()), out
         assert quiet.services.http.calls == [], "the freshly cached cat needs no fetch"
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -557,7 +578,7 @@ def test_a_failing_fetch_leaves_the_reply_alone():
             if not plugin_module._CAT["busy"]:
                 break
             time.sleep(0.01)
-        assert not (directory / "cat-420.gif").exists()
+        assert not (directory / "cat-200.gif").exists()
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
