@@ -1,5 +1,5 @@
 name: cat-scribe
-version: "1.1.0"
+version: "1.2.0"
 description: >-
   Ask the user instead of guessing, and add the cat-scribe gif when asking. Works with any
   model: a model thinking in circles (reasoning counted, then nudged to stop and ask at most 5
@@ -60,14 +60,16 @@ config_schema:
     default: ""
     description: >-
       Optional path to your own gif (absolute, or ~/...). When set and on disk it wins. Empty
-      uses a cached random cat from gif_url, or the bundled gif when nothing has been fetched.
+      uses a cached random cat from gif_url; when nothing has been fetched there is no gif at
+      all and the reply is plain text.
   gif_url:
     type: str
-    default: "https://cataas.com/cat/gif"
+    default: "https://cataas.com/cat/gif?width=420&height=420"
     description: >-
       HTTPS endpoint for a random cute cat gif, fetched on a background thread and cached in
-      the plugin's data directory. Empty (or a non-https value) disables the remote cat and
-      uses the bundled gif.
+      the plugin's data directory. The default asks Cataas for a 420x420 square so the gif
+      fills the desktop's reserved 4:3 frame with no gap under it. Empty (or a non-https value)
+      disables the remote cat.
   gif_refresh_seconds:
     type: int
     default: 600

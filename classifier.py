@@ -4,11 +4,6 @@ Pure logic: no Hermes imports, so the tests load this file directly.
 """
 
 import re
-from pathlib import Path
-
-# The gif ships inside the plugin package, so no machine-specific path is hardcoded.
-GIF_PATH = (Path(__file__).resolve().parent / "assets" / "cat-scribe.gif").as_posix()
-MEDIA_TAG = f"MEDIA:{GIF_PATH}"
 
 # A long report that happens to end in a question is not a clarifying ask.
 MAX_REPLY_CHARS = 3000
@@ -95,7 +90,7 @@ def is_clarifying_ask(text: str) -> bool:
     return False
 
 
-def deliverable(text: str, tag: str = MEDIA_TAG) -> bool:
+def deliverable(text: str, tag: str) -> bool:
     """True when the tag already sits where :func:`with_tag` would put it.
 
     The desktop renders the tag where it appears in the reply text, as a block-level image
@@ -167,7 +162,7 @@ def _block_start(lines: list[str], offsets: list[int], index: int) -> int:
     return first
 
 
-def with_tag(text: str, tag: str = MEDIA_TAG) -> str:
+def with_tag(text: str, tag: str) -> str:
     """The tag on its own line directly above the closing ask block."""
     body = text.strip()
     start = _ask_start(body) or 0
@@ -176,9 +171,13 @@ def with_tag(text: str, tag: str = MEDIA_TAG) -> str:
     return f"{head}\n\n{tag}\n\n{tail}" if head else f"{tag}\n\n{tail}"
 
 
-def rewrite(text: str, tag: str = MEDIA_TAG) -> str | None:
-    """Return the reply with the gif tag above its ask block, or None to leave it alone."""
-    if not text:
+def rewrite(text: str, tag: str) -> str | None:
+    """Return the reply with the gif tag above its ask block, or None to leave it alone.
+
+    With no gif available (``tag`` empty) the reply is never touched: any tag the model wrote
+    itself stays exactly where it is.
+    """
+    if not text or not tag:
         return None
     bare = _strip_tags(text)
     if not is_clarifying_ask(bare):

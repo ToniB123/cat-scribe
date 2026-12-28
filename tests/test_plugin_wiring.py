@@ -83,7 +83,6 @@ sys.modules["cat_scribe_under_test"] = plugin_module
 _spec.loader.exec_module(plugin_module)
 
 HANDLERS = plugin_module.plugin.handlers
-TAG = plugin_module.MEDIA_TAG
 MARK = plugin_module.loopguard.NUDGE_MARK
 
 
@@ -153,7 +152,7 @@ class _Ctx:
     """A fake ctx.services; data_dir and http are only attached when a test asks for them.
 
     That mirrors the host: a plugin may run before those services exist, and the plugin must
-    then fall back to the bundled gif instead of raising.
+    then carry on without a gif instead of raising.
     """
 
     def __init__(self, settings=None, sessions=None, llm=None, data_dir=_MISSING,
@@ -247,8 +246,8 @@ def test_vague_prompt_replaces_a_short_guess_with_questions():
         session_id="s1", turn_id="t1", user_message="the four expected data types are: int, string, char",
         is_first_turn=True))
     out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Sure, I'll use int, string, char and float."))
-    assert out is not None
-    assert out.startswith(TAG + "\n\n")
+    assert out is not None and "MEDIA:" not in out, "no cat yet, so the questions are plain"
+    assert not out.startswith("\n"), "no tag means no leading blank lines"
     assert "1. Which fourth type did you mean?" in out
     assert "3. Is this for the calendar app or another project?" in out
     assert "4." not in out
@@ -265,7 +264,7 @@ def test_vague_prompt_ignored_when_the_model_already_asked():
         user_message="go to the folder at, set the data type to int and legacy int", is_first_turn=True))
     asked = "Which folder do you mean? And what should the legacy int be called?"
     out = HANDLERS["transform_llm_output"](ctx, _reply_event("s2", "t1", asked))
-    assert out == TAG + "\n\n" + asked
+    assert out is None, "no cat yet, so the reply is left exactly as it is"
     assert ctx.services.llm.calls == []
 
 
@@ -366,7 +365,7 @@ def test_looped_turn_with_a_thin_answer_is_replaced_by_questions():
     _feed_reasoning(circulating(9000))
     ctx = _Ctx(llm=_Llm(reply="Which folder is it?\nWhat is the target type?"))
     out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="I moved it to the other folder."))
-    assert out is not None and out.startswith(TAG + "\n\n")
+    assert out is not None and "MEDIA:" not in out and not out.startswith("\n")
     assert "went in circles" in out
     assert "1. Which folder is it?" in out
     situation = ctx.services.llm.calls[0][0][1]["content"]
@@ -399,11 +398,10 @@ def test_turns_are_kept_apart():
 
 # --- trigger 3: the gif on an ordinary clarifying question ---------------------------
 
-def test_clarifying_reply_gets_the_gif():
+def test_clarifying_reply_without_a_cached_cat_is_left_alone():
     ctx = _Ctx()
     out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Which folder do you mean? Tell me the path."))
-    assert out is not None and out.startswith(TAG + "\n\n")
-    assert "Which folder do you mean? Tell me the path." in out
+    assert out is None, "no data dir and no gif_path: no tag, so the reply is untouched"
     assert ctx.services.llm.calls == []
 
 
@@ -428,15 +426,14 @@ def test_gif_path_setting_uses_the_users_own_gif():
         ctx = _Ctx(settings={"gif_path": f'"{own.as_posix()}"'})
         out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Which folder do you mean?"))
         assert out is not None and out.startswith("MEDIA:" + own.as_posix()), out
-        assert plugin_module.MEDIA_TAG not in out
     finally:
         own.unlink(missing_ok=True)
 
 
-def test_missing_gif_path_falls_back_to_the_bundled_gif():
+def test_missing_gif_path_leaves_the_reply_alone():
     ctx = _Ctx(settings={"gif_path": "C:/Users/you/does-not-exist.gif"})
     out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Which folder do you mean?"))
-    assert out is not None and out.startswith(TAG + "\n\n"), out
+    assert out is None, "a missing gif_path with no cached cat means no tag at all"
 
 
 def test_gif_path_cannot_smuggle_extra_lines_into_the_tag():
@@ -452,9 +449,9 @@ def test_gif_path_cannot_smuggle_extra_lines_into_the_tag():
 # --- the remote random cat, cached in the plugin's data directory --------------------
 
 def _data_dir_with_cat():
-    """A data dir holding a fresh cat.gif, as a previous background fetch would leave it."""
+    """A data dir holding a fresh cat-420.gif, as a previous background fetch would leave it."""
     directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
-    cat = directory / "cat.gif"
+    cat = directory / "cat-420.gif"
     cat.write_bytes(b"GIF89a" + b"\x00" * 32)
     return directory, cat
 
@@ -467,7 +464,6 @@ def test_cached_random_cat_is_used_when_fresh():
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat1", "t1", "Which folder do you mean?"))
         assert out is not None and out.startswith("MEDIA:" + cat.as_posix() + "\n\n"), out
-        assert plugin_module.MEDIA_TAG not in out
         assert http.calls == [], "a fresh cached cat must be used without another fetch"
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -486,31 +482,31 @@ def test_gif_path_still_beats_the_cached_random_cat():
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def test_empty_gif_url_uses_the_bundled_gif():
+def test_empty_gif_url_disables_the_gif():
     directory, _cat = _data_dir_with_cat()
     http = _Http()
     try:
         ctx = _Ctx(settings={"gif_url": ""}, data_dir=directory, http=http)
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat3", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith(TAG + "\n\n"), out
+        assert out is None, "no remote cat configured, so no tag"
         assert http.calls == [], "an empty gif_url disables the remote cat completely"
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def test_missing_data_dir_or_http_uses_the_bundled_gif():
+def test_missing_data_dir_or_http_leaves_the_reply_alone():
     empty = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
     try:
         no_http = _Ctx(data_dir=empty)  # a data dir, an empty cache, and no http service
         out = HANDLERS["transform_llm_output"](
             no_http, _reply_event("s-cat4", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith(TAG + "\n\n"), out
+        assert out is None, "nothing cached and no http: no tag"
 
         no_dir = _Ctx(http=_Http())
         out = HANDLERS["transform_llm_output"](
             no_dir, _reply_event("s-cat5", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith(TAG + "\n\n"), out
+        assert out is None, "no data dir: nowhere to cache, so no tag"
     finally:
         shutil.rmtree(empty, ignore_errors=True)
 
@@ -529,11 +525,10 @@ def test_a_stale_cache_is_refreshed_on_a_background_thread():
         ctx = _Ctx(data_dir=directory, http=_RecordingHttp())
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat6", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith(TAG + "\n\n"), (
-            "nothing cached yet, so the bundled gif rides along without waiting")
+        assert out is None, "nothing cached yet, so the reply goes out without a gif"
         assert started.wait(5.0), "the reply hook must have started the fetch in the background"
 
-        cat = directory / "cat.gif"
+        cat = directory / "cat-420.gif"
         for _ in range(500):
             if cat.is_file():
                 break
@@ -549,20 +544,20 @@ def test_a_stale_cache_is_refreshed_on_a_background_thread():
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def test_a_failing_fetch_leaves_the_reply_on_the_bundled_gif():
+def test_a_failing_fetch_leaves_the_reply_alone():
     directory = Path(tempfile.mkdtemp(prefix="cat-scribe-"))
     http = _Http(fails=True)
     try:
         ctx = _Ctx(data_dir=directory, http=http)
         out = HANDLERS["transform_llm_output"](
             ctx, _reply_event("s-cat8", "t1", "Which folder do you mean?"))
-        assert out is not None and out.startswith(TAG + "\n\n"), (
+        assert out is None, (
             "a failed fetch must never raise out of the hook or change the reply")
         for _ in range(500):
             if not plugin_module._CAT["busy"]:
                 break
             time.sleep(0.01)
-        assert not (directory / "cat.gif").exists()
+        assert not (directory / "cat-420.gif").exists()
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 

@@ -37,21 +37,21 @@ Where the tag goes: above the lead-in line that introduces the ask list when the
 question sentence or the cue line. `tell me and I'll …` report-back offers are suppressed.
 
 The gif itself is a random cute cat gif fetched from Cataas (`gif_url`) and cached as
-`cat.gif` in the plugin's data directory; a background thread refreshes it once it is older
-than `gif_refresh_seconds`, so a reply never waits on the network. `gif_path`, when set, still
-overrides it. The bundled `assets/cat-scribe.gif` is the fallback whenever nothing has been
-fetched yet or the fetch fails.
+`cat-420.gif` in the plugin's data directory; a background thread refreshes it once it is older
+than `gif_refresh_seconds`, so a reply never waits on the network. The chain is: `gif_path`
+(your own file) → the cached random cat from `gif_url` → no gif. The plugin ships no image of
+its own, so when neither exists the reply is plain text — the first ask after install has no
+gif until the background fetch lands.
 
 The desktop renders the tag where it sits in the text — a block-level image card, never
 inline — so the tag is a line of its own directly above the lead-in line
 (`... so the options are:` / `Before I move anything, tell me:`) or the question paragraph,
-instead of the top of a long report. `assets/cat-scribe.gif` is 420×420, 19 frames,
-160 ms/frame, 128 colours (path resolved from the package location, nothing hardcoded).
-420 px is deliberate: the app reserves a 4:3 frame for a local image until it has seen that
-file once, `clamp(14rem, 48dvh, 26.25rem)` tall (up to 420 px), and draws the picture at its
-natural size inside without upscaling — so a smaller gif leaves an empty band under it on that
-first paint. At 420×420 the square fills the frame's height at any window size, so the card
-sits flush against the text every time, cached or not.
+instead of the top of a long report. The gif is requested as a 420×420 square
+(`?width=420&height=420`) because the app reserves a 4:3 frame up to 420 px tall for a local
+image until it has seen that file once, `clamp(14rem, 48dvh, 26.25rem)`, and draws the picture
+at its natural size inside without upscaling — so a smaller square leaves a band underneath
+it on that first paint. At 420×420 the gif fills the frame's height at any window size, so the
+card sits flush against the text every time, cached or not.
 
 ## Privacy and security
 
@@ -60,10 +60,10 @@ sits flush against the text every time, cached or not.
   keyed by session/turn, pruned at 64 entries / 30 minutes), writes only the cached cat file in
   its data directory, and logs nothing.
 - The only network request the plugin makes is one HTTPS GET to the configured `gif_url`
-  (default cataas.com, no query parameters beyond the URL itself, no cookies, no user text, a
-  10 s timeout, an 8 MB cap and a GIF magic-byte check before the bytes are written). It goes
-  through Hermes' own `services.http`, so Hermes' fetch policy applies. `gif_url: ""` turns it
-  off completely.
+  (default cataas.com, carrying only the `width`/`height` query parameters that ask for a
+  420×420 square, no cookies, no user text, a 25 s timeout, an 8 MB cap and a GIF magic-byte
+  check before the bytes are written). It goes through Hermes' own `services.http`, so Hermes'
+  fetch policy applies. `gif_url: ""` turns it off completely.
 - The only outbound model call is one extra `llm.complete` to the model you have already
   configured, and only when a loop or vague-prompt trigger fires. It sends the user's last
   message (≤ 1200 chars), the agent's unsent draft (≤ 1500 chars) and a one-line situation
@@ -72,9 +72,10 @@ sits flush against the text every time, cached or not.
   stripped, and each question is capped at 200 chars, before they reach the reply.
 - `vague_prompt` is off by default; its note is appended to the user's own message through
   `AddContext`, never to the system prompt.
-- A `MEDIA:` tag only ever names one of three local paths: your configured `gif_path` (which
-  must exist on disk, checked, and is stripped of quotes and newlines before use), the cached
-  `cat.gif` in the plugin's data directory, or the bundled gif — in that order.
+- A `MEDIA:` tag only ever names one of two local paths: your configured `gif_path` (which
+  must exist on disk, checked, and is stripped of quotes and newlines before use), or the
+  cached `cat-420.gif` in the plugin's data directory — in that order. With neither, no tag is
+  written and the reply is left exactly as it is.
 
 ## Settings
 
@@ -92,8 +93,8 @@ sits flush against the text every time, cached or not.
 | `runaway_min_density` | `1.9` | runaway gate: self-corrections per 1000 chars |
 | `max_questions` | `5` | most questions per turn (capped at 5) |
 | `question_timeout_seconds` | `60` | timeout for the question-drafting call |
-| `gif_path` | `""` (bundled gif) | path to your own gif, absolute or `~/...`; wins over the remote cat, and a path that does not exist falls back to the cached or bundled one |
-| `gif_url` | `https://cataas.com/cat/gif` | HTTPS endpoint for a random cute cat gif; empty (or non-https) disables the remote cat and uses the bundled gif |
+| `gif_path` | `""` (no gif until a cat is cached) | path to your own gif, absolute or `~/...`; wins over the remote cat, and a path that does not exist falls back to the cached cat or no gif at all |
+| `gif_url` | `https://cataas.com/cat/gif?width=420&height=420` | HTTPS endpoint for a random cute cat gif, requested as a 420×420 square; empty (or non-https) disables the remote cat |
 | `gif_refresh_seconds` | `600` | how old the cached cat may get (0-86400) before a background refresh fetches a new one |
 
 `plugins.stream_reasoning_deltas: true` is required for the loop guard (the only way a plugin
@@ -108,12 +109,10 @@ sees reasoning).
 - `vagueness.py` — missing-detail detection, note and situation text
 - `classifier.py` — gif decision (pure logic, no Hermes imports)
 - `remote.py` — random-cat fetch, validation and atomic cache write (pure logic, no Hermes imports)
-- `assets/cat-scribe.gif` — 420×420, 19 frames, 160 ms/frame (3.04 s loop), 128 colours, ~1.6 MB
-  (recipe: frame → `resize((N,N), LANCZOS)` → `quantize(colors=128, MEDIANCUT, dither=NONE)` →
-  `duration=160, loop=0, optimize=True, disposal=2`; N=176 gave 294 KB, N=320 899 KB, N=420 1.6 MB)
 - `tests/test_clarifying_gif.py`, `tests/test_loopguard.py`, `tests/test_vagueness.py`,
   `tests/test_remote_gif.py`, `tests/test_plugin_wiring.py` — self-running:
-  `python tests/<name>.py` (pytest also collects and runs them)
+  `python tests/<name>.py`
+- `LICENSE` — MIT, Copyright (c) 2026 tonib
 
 ## Manage
 
@@ -123,3 +122,12 @@ hermes plugins validate C:/Users/you/AppData/Local/hermes/plugins/cat-scribe --r
 hermes plugins disable cat-scribe
 hermes plugins enable cat-scribe      # also reloads changed code in the running gateway
 ```
+
+## License
+
+MIT — Copyright (c) 2026 tonib. You may use, copy, modify, merge, publish, distribute,
+sublicense and sell copies of this software, provided the copyright notice and this permission
+notice are included in all copies or substantial portions of it. The software is provided "as
+is", without warranty of any kind, express or implied.
+
+[`LICENSE`](LICENSE) has the full text.

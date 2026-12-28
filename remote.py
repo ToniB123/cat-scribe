@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DEFAULT_URL = "https://cataas.com/cat/gif"
+DEFAULT_URL = "https://cataas.com/cat/gif?width=420&height=420"
 MAX_BYTES = 8 * 1024 * 1024  # refuse anything larger than this
 DEFAULT_REFRESH_SECONDS = 600  # refetch when the cached cat is older than this
 RETRY_SECONDS = 60  # do not retry a failed fetch more often than this
@@ -20,7 +20,7 @@ _HTTPS = "https://"
 
 
 def safe_url(url: object) -> str:
-    """The configured URL when it is an https URL, else "" (the caller uses the bundled gif).
+    """The configured URL when it is an https URL, else "" (no remote cat).
 
     Only the first line is kept, and surrounding whitespace and quotes are stripped, so a
     padded or multi-line config value cannot smuggle text into the request or the reply.
@@ -70,8 +70,8 @@ def fetch(http, url: str, *, timeout: float = 10.0, max_bytes: int = MAX_BYTES) 
 
 
 def cat_path(directory: Path) -> Path:
-    """Where the cached cat lives: ``directory / "cat.gif"``."""
-    return Path(directory) / "cat.gif"
+    """Where the cached cat lives: ``directory / "cat-420.gif"``."""
+    return Path(directory) / "cat-420.gif"
 
 
 def fresh(path: Path, refresh_seconds: float, now: float) -> bool:

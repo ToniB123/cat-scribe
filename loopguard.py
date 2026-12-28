@@ -205,8 +205,14 @@ def loop_situation(verdict: Verdict) -> str:
 
 
 def render_reply(questions: list[str], lead: str, tag: str) -> str:
-    """The reply shown instead of a guessed answer: the gif above the lead and questions."""
+    """The reply shown instead of a guessed answer: the gif above the lead and questions.
+
+    With no gif available (``tag`` empty) the questions stand on their own, with no leading
+    blank lines.
+    """
     numbered = "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
+    if not tag:
+        return f"{lead}\n\n{numbered}"
     return f"{tag}\n\n{lead}\n\n{numbered}"
 
 

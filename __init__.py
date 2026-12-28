@@ -34,8 +34,7 @@ from hermes_sdk.hooks import (  # action records live here, not in .actions
 )
 
 from . import loopguard, remote, vagueness
-from .classifier import GIF_PATH, rewrite
-from .classifier import MEDIA_TAG as MEDIA_TAG  # re-exported for the plugin's public surface
+from .classifier import rewrite
 
 plugin = Plugin()
 
@@ -171,7 +170,7 @@ def _path(value: object) -> str:
 
 
 def _data_dir(ctx: HookContext) -> Path | None:
-    """The host's data directory for this plugin; None when there is none (bundled gif only)."""
+    """The host's data directory for this plugin; None when there is none (no cached cat)."""
     try:
         directory = ctx.services.data_dir
     except Exception:  # noqa: BLE001 — deliberate: fail-open, no data dir just means no cache
@@ -188,9 +187,9 @@ def _fetch_cat(ctx: HookContext, url: str, path: Path) -> None:
     """Worker: fetch, verify and write the cat; a failure schedules the next retry."""
     failed = False
     try:
-        data = remote.fetch(ctx.services.http.request, url, timeout=10.0)
+        data = remote.fetch(ctx.services.http.request, url, timeout=25.0)
         remote.write_atomic(path, data)
-    except Exception:  # noqa: BLE001 — deliberate: fail-open, the cached/bundled gif still works
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, a cached cat or no gif still works
         failed = True
     with _CAT_LOCK:
         _CAT["busy"] = False
@@ -207,7 +206,7 @@ def _start_cat_fetch(ctx: HookContext, url: str, path: Path, now: float) -> None
         threading.Thread(
             target=_fetch_cat, args=(ctx, url, path), name="cat-scribe-cat", daemon=True
         ).start()
-    except Exception:  # noqa: BLE001 — deliberate: fail-open, no thread means the bundled gif
+    except Exception:  # noqa: BLE001 — deliberate: fail-open, no thread means no cached cat
         with _CAT_LOCK:
             _CAT["busy"] = False
 
@@ -217,7 +216,7 @@ def cat_file(ctx: HookContext, config: _Config) -> str:
 
     Never blocks on the network: a missing or stale cache file starts one background fetch and
     the reply uses whatever is already on disk (any age) until it lands. Any exception here, or
-    in the fetch, leaves the reply untouched and falls back to the bundled gif.
+    in the fetch, leaves the reply untouched and without a gif.
     """
     try:
         url = remote.safe_url(config.gif_url)
@@ -237,14 +236,14 @@ def cat_file(ctx: HookContext, config: _Config) -> str:
 
 
 def _media_tag(gif_path: str, cat_file: str = "") -> str:
-    """MEDIA tag: the user's own gif wins, then the cached random cat, then the bundled one."""
+    """MEDIA tag: the user's own gif wins, then the cached random cat, else none at all."""
     if gif_path:
         candidate = Path(gif_path).expanduser()
         if candidate.is_file():
             return f"MEDIA:{candidate.as_posix()}"
     if cat_file and Path(cat_file).is_file():
         return f"MEDIA:{cat_file}"
-    return f"MEDIA:{GIF_PATH}"
+    return ""
 
 
 def _prune() -> None:
@@ -366,6 +365,7 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
     text = event.response_text or ""
     config = turn.config if turn is not None else _config(ctx)
     cat = cat_file(ctx, config)
+    tag = _media_tag(config.gif_path, cat)
     if turn is not None and not loopguard.looks_like_questions(text):
         if turn.loop.looping and loopguard.is_thin_answer(
             turn.loop, len(text), ratio=turn.config.ratio
@@ -376,15 +376,12 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
             )
             if questions:
                 return loopguard.render_reply(
-                    questions, loopguard.loop_lead(verdict), _media_tag(turn.config.gif_path, cat)
+                    questions, loopguard.loop_lead(verdict), tag
                 )
         if turn.gaps and len(text) <= vagueness.MAX_REPLY_CHARS:
             questions = _draft_questions(
                 ctx, event, text, vagueness.situation(turn.gaps), turn.config
             )
             if questions:
-                return loopguard.render_reply(
-                    questions, vagueness.lead(turn.gaps), _media_tag(turn.config.gif_path, cat)
-                )
-    tag = _media_tag(config.gif_path, cat)
+                return loopguard.render_reply(questions, vagueness.lead(turn.gaps), tag)
     return rewrite(text, tag)

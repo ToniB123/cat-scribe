@@ -263,7 +263,7 @@ def test_looks_like_questions():
 
 def test_render_reply_numbers_questions_and_puts_the_gif_tag_first():
     verdict = loopguard.Verdict(True, 22552, 70, 3.1)
-    tag = "MEDIA:C:/some/where/cat-scribe.gif"
+    tag = "MEDIA:C:/some/where/cat-420.gif"
     reply = loopguard.render_reply(
         ["Which folder do you mean?", "Where should it go?"], loopguard.loop_lead(verdict), tag
     )
@@ -272,6 +272,12 @@ def test_render_reply_numbers_questions_and_puts_the_gif_tag_first():
     assert "22,552" in reply and "70" in reply
     assert "1. Which folder do you mean?" in reply
     assert "2. Where should it go?" in reply
+
+
+def test_render_reply_without_a_tag_has_no_leading_blank_lines():
+    reply = loopguard.render_reply(["a?", "b?"], "Lead:", "")
+    assert reply == "Lead:\n\n1. a?\n2. b?"
+    assert not reply.startswith("\n")
 
 
 def test_question_prompt_carries_request_draft_and_numbers():

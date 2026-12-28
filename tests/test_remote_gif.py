@@ -20,7 +20,7 @@ _spec = importlib.util.spec_from_file_location("cat_scribe_remote", _PKG / "remo
 remote = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(remote)
 
-URL = "https://cataas.com/cat/gif"
+URL = "https://cataas.com/cat/gif?width=420&height=420"
 GIF89 = b"GIF89a" + b"\x00" * 32
 GIF87 = b"GIF87a" + b"\x00" * 32
 
@@ -55,6 +55,11 @@ def _raises(fn) -> bool:
 def test_safe_url_keeps_an_https_url():
     assert remote.safe_url(URL) == URL
     assert remote.safe_url(remote.DEFAULT_URL) == remote.DEFAULT_URL
+
+
+def test_safe_url_keeps_a_query_string_unchanged():
+    url = "https://cataas.com/cat/gif?width=420&height=420"
+    assert remote.safe_url(url) == url, "the width/height query survives validation intact"
 
 
 def test_safe_url_strips_quotes_whitespace_and_trailing_lines():
@@ -142,10 +147,10 @@ def test_fetch_rejects_a_non_bytes_body():
 
 # --- cat_path, write_atomic, fresh ---------------------------------------------------
 
-def test_cat_path_is_cat_gif_in_the_directory():
+def test_cat_path_is_the_420_square_in_the_directory():
     directory = Path(tempfile.mkdtemp())
     try:
-        assert remote.cat_path(directory) == directory / "cat.gif"
+        assert remote.cat_path(directory) == directory / "cat-420.gif"
     finally:
         os.rmdir(directory)
 
@@ -157,7 +162,7 @@ def test_write_atomic_writes_the_file_and_leaves_no_tmp_behind():
         assert remote.write_atomic(path, GIF89) == path
         assert path.read_bytes() == GIF89
         assert not path.with_suffix(".tmp").exists()
-        assert sorted(p.name for p in path.parent.iterdir()) == ["cat.gif"]
+        assert sorted(p.name for p in path.parent.iterdir()) == ["cat-420.gif"]
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -165,7 +170,7 @@ def test_write_atomic_writes_the_file_and_leaves_no_tmp_behind():
 def test_fresh_follows_the_file_mtime():
     directory = Path(tempfile.mkdtemp())
     try:
-        path = directory / "cat.gif"
+        path = directory / "cat-420.gif"
         now = 1_800_000_000.0
         assert not remote.fresh(path, 600, now), "a missing file is never fresh"
         path.write_bytes(GIF89)
