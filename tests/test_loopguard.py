@@ -259,7 +259,7 @@ def test_looks_like_questions():
     assert not loopguard.looks_like_questions("Is that ok? " + "x" * 4000)
 
 
-# --- the reply shown instead of the guess ---------------------------------------
+# --- the reply carrying the answer and the questions ---------------------------
 
 def test_render_reply_numbers_questions_and_puts_the_gif_tag_last():
     verdict = loopguard.Verdict(True, 22552, 70, 3.1)
@@ -283,6 +283,43 @@ def test_render_reply_without_a_tag_is_unchanged_and_has_no_trailing_blank_line(
     assert not reply.startswith("\n")
     assert not reply.endswith("\n")
     assert reply == loopguard.render_reply(["a?", "b?"], "Lead:", "")
+
+
+def test_render_reply_keeps_the_models_answer_before_the_questions():
+    verdict = loopguard.Verdict(True, 22552, 70, 3.1)
+    lead = loopguard.loop_lead(verdict)
+    tag = "MEDIA:C:/some/where/cat-200.gif"
+    reply = loopguard.render_reply(
+        ["Which folder do you mean?", "Where should it go?"], lead, tag, answer="Done."
+    )
+    assert reply == (
+        "Done.\n\n" + lead + "\n\n1. Which folder do you mean?\n"
+        "2. Where should it go?\n\n" + tag
+    )
+    assert reply.startswith("Done.\n\n")
+    assert reply.endswith(tag)
+
+
+def test_render_reply_strips_the_answer_before_placing_it():
+    stripped = loopguard.render_reply(["a?"], "Lead:", "TAG", answer="  Done.  ")
+    assert stripped == loopguard.render_reply(["a?"], "Lead:", "TAG", answer="Done.")
+    assert stripped == "Done.\n\nLead:\n\n1. a?\n\nTAG"
+
+
+def test_render_reply_without_an_answer_is_byte_identical_to_before():
+    lead = loopguard.loop_lead(loopguard.Verdict(True, 9000, 20, 2.2))
+    assert loopguard.render_reply(["a?", "b?"], lead, "", answer="") == (
+        lead + "\n\n1. a?\n2. b?"
+    )
+    assert loopguard.render_reply(["a?", "b?"], lead, "TAG", answer="") == (
+        lead + "\n\n1. a?\n2. b?\n\nTAG"
+    )
+
+
+def test_render_reply_answer_without_a_tag_ends_with_the_numbered_list():
+    reply = loopguard.render_reply(["a?", "b?"], "Lead:", "", answer="Done.")
+    assert reply == "Done.\n\nLead:\n\n1. a?\n2. b?"
+    assert reply.endswith("2. b?")
 
 
 def test_question_prompt_carries_request_draft_and_numbers():

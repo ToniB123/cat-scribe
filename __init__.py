@@ -4,13 +4,13 @@ Three triggers, in the order the reply hook checks them:
 
 1. Loop guard (any model, any size). A model that thinks in circles streams its reasoning to
    us; loopguard.py folds it into counters. Past the RUNAWAY gate the next tool result tells
-   the model to stop and ask; past the LOOP gate the turn's thin answer is replaced by the
-   questions the model itself drafts (at most 5).
+   the model to stop and ask; past the LOOP gate the turn's thin answer is kept and the
+   questions the model itself drafts (at most 5) are added after it.
 2. Vague prompt (opt-in, `vague_prompt` setting, any model, any size). vagueness.py reads the
    user's message for details that are simply absent — "go to the folder at, ...", "the four
    types are: int, string, char". Detection costs no model call; the note appended to the
    user's message tells the model to pause and ask up to 5 questions. If it answers anyway
-   with a short guess, the questions are drafted and sent instead.
+   with a short guess, the questions are drafted and added after the answer.
 3. Clarifying-question gif. When the reply already asks the user for context, the gif rides
    along (classifier.py).
 
@@ -371,9 +371,35 @@ def _draft_questions(
     return loopguard.parse_questions(reply, config.max_questions)
 
 
+def _unattended(ctx: HookContext) -> bool:
+    """True when no one is waiting to answer a follow-up question.
+
+    Unattended: a scheduled (cron) run, a delegate_task child agent, a Kanban worker, a turn an
+    internal process started (turn_origin), a forked background run (fork_origin), a webhook turn,
+    a session whose source is "tool" or "oneshot", and a call with no session bound. On failure
+    the answer is treated as unattended: the reply is left exactly as it came from the model.
+    """
+    try:
+        session = ctx.session
+    except Exception:  # noqa: BLE001 - fail-open: no bound session means nobody can answer
+        return True
+    try:
+        if session.cron is not None or session.in_delegated_child():
+            return True
+        if session.kanban_task_id or session.turn_origin or session.fork_origin:
+            return True
+        if session.webhook_delivery_platforms is not None:
+            return True
+        if session.source in ("tool", "oneshot"):
+            return True
+        return not session.source and not session.platform
+    except Exception:  # noqa: BLE001 - fail-open: an unreadable session keeps the answer
+        return True
+
+
 @plugin.on(model.output)
 def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
-    """Final reply hook: questions instead of a guess, else the gif on an ask."""
+    """Final reply hook: the answer plus questions, else the gif on an ask."""
     turn = _TURNS.pop(_key(event), None)
     _prune()
     text = event.response_text or ""
@@ -383,7 +409,11 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
         tag = _media_tag(config.gif_path, cat)
     else:
         tag = ""
-    if turn is not None and not loopguard.looks_like_questions(text):
+    if (
+        turn is not None
+        and not loopguard.looks_like_questions(text)
+        and not _unattended(ctx)
+    ):
         if turn.loop.looping and loopguard.is_thin_answer(
             turn.loop, len(text), ratio=turn.config.ratio
         ):
@@ -393,12 +423,14 @@ def append_clarifying_gif(ctx: HookContext, event: ModelOutput) -> str | None:
             )
             if questions:
                 return loopguard.render_reply(
-                    questions, loopguard.loop_lead(verdict), tag
+                    questions, loopguard.loop_lead(verdict), tag, answer=text
                 )
         if turn.gaps and len(text) <= vagueness.MAX_REPLY_CHARS:
             questions = _draft_questions(
                 ctx, event, text, vagueness.situation(turn.gaps), turn.config
             )
             if questions:
-                return loopguard.render_reply(questions, vagueness.lead(turn.gaps), tag)
+                return loopguard.render_reply(
+                    questions, vagueness.lead(turn.gaps), tag, answer=text
+                )
     return rewrite(text, tag)

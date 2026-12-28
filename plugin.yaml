@@ -1,12 +1,15 @@
 name: cat-scribe
-version: "1.3.1"
+version: "1.4.0"
 description: >-
   Ask the user instead of guessing, and add the cat-scribe gif when asking. Works with any
   model: a model thinking in circles (reasoning counted, then nudged to stop and ask at most 5
   questions); optionally (vague_prompt, off by default) a user message missing key details
   ("go to the folder at, ...", "the four types are: int, string, char"), which appends a short
   note telling the model to pause and ask up to 5 questions; and replies that already ask a
-  clarifying question.
+  clarifying question. The loop guard reads streamed reasoning, so it only fires when Hermes
+  has `plugins.stream_reasoning_deltas: true` in config.yaml (default false); that switch is
+  global and streams the model's reasoning to every installed plugin that listens on
+  on_stream_delta. With it off, only the vague-prompt note and the gif act.
 author: ToniB123
 requires_hermes: ">=1.1.0"
 license: MIT
@@ -27,7 +30,9 @@ config_schema:
   min_reasoning_chars:
     type: int
     default: 8000
-    description: Reasoning block length (chars) before a turn can be replaced with questions.
+    description: >-
+      Needs plugins.stream_reasoning_deltas: true in Hermes config.yaml (default false).
+      Reasoning block length (chars) before a turn can be replaced with questions.
   min_restarts:
     type: int
     default: 16

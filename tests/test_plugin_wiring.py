@@ -148,15 +148,35 @@ class _Llm:
 _MISSING = object()
 
 
+class _Session:
+    """A fake bound session: an attended local CLI session unless a test says otherwise."""
+
+    def __init__(self, source="cli", platform="local", cron=None, kanban_task_id=None,
+                 turn_origin=None, fork_origin="", webhook_delivery_platforms=None,
+                 delegated_child=False):
+        self.source = source
+        self.platform = platform
+        self.cron = cron
+        self.kanban_task_id = kanban_task_id
+        self.turn_origin = turn_origin
+        self.fork_origin = fork_origin
+        self.webhook_delivery_platforms = webhook_delivery_platforms
+        self.delegated_child = delegated_child
+
+    def in_delegated_child(self):
+        return self.delegated_child
+
+
 class _Ctx:
     """A fake ctx.services; data_dir and http are only attached when a test asks for them.
 
     That mirrors the host: a plugin may run before those services exist, and the plugin must
-    then carry on without a gif instead of raising.
+    then carry on without a gif instead of raising. ``ctx.session`` is a bound attended session
+    by default; ``session=None`` makes it raise like an unbound SessionService does.
     """
 
     def __init__(self, settings=None, sessions=None, llm=None, data_dir=_MISSING,
-                 http=_MISSING):
+                 http=_MISSING, session=_MISSING):
         services = SimpleNamespace(
             settings=_Settings(settings), sessions=sessions or _Sessions(), llm=llm or _Llm()
         )
@@ -165,6 +185,13 @@ class _Ctx:
         if http is not _MISSING:
             services.http = http
         self.services = services
+        self._session = _Session() if session is _MISSING else session
+
+    @property
+    def session(self):
+        if self._session is None:
+            raise RuntimeError("no session bound to this context")
+        return self._session
 
 
 class _Http:
@@ -240,14 +267,17 @@ def test_vague_prompt_complete_message_gets_no_note():
     assert note is None
 
 
-def test_vague_prompt_replaces_a_short_guess_with_questions():
+def test_vague_prompt_adds_questions_after_a_short_guess():
     ctx = _Ctx(settings=VAGUE)
     HANDLERS["pre_llm_call"](ctx, SimpleNamespace(
         session_id="s1", turn_id="t1", user_message="the four expected data types are: int, string, char",
         is_first_turn=True))
-    out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="Sure, I'll use int, string, char and float."))
+    answer = "Sure, I'll use int, string, char and float."
+    out = HANDLERS["transform_llm_output"](ctx, _reply_event(text=answer))
     assert out is not None and "MEDIA:" not in out, "no cat yet, so the questions are plain"
     assert not out.startswith("\n"), "no tag means no leading blank lines"
+    assert out.startswith(answer + "\n\n"), "the model's own answer is kept, then the questions"
+    assert out.count(answer) == 1
     assert "1. Which fourth type did you mean?" in out
     assert "3. Is this for the calendar app or another project?" in out
     assert "4." not in out
@@ -292,6 +322,7 @@ def test_question_list_is_capped_at_five_even_if_the_model_sends_more():
     HANDLERS["pre_llm_call"](ctx, SimpleNamespace(
         session_id="s5", turn_id="t1", user_message="Export the table to CSV and", is_first_turn=True))
     out = HANDLERS["transform_llm_output"](ctx, _reply_event("s5", "t1", "Exported."))
+    assert out.startswith("Exported.\n\n")
     assert "5. Question number 5" in out and "6." not in out
 
 
@@ -301,6 +332,7 @@ def test_max_questions_setting_lowers_the_cap():
     HANDLERS["pre_llm_call"](ctx, SimpleNamespace(
         session_id="s6", turn_id="t1", user_message="Save the output as", is_first_turn=True))
     out = HANDLERS["transform_llm_output"](ctx, _reply_event("s6", "t1", "Saved."))
+    assert out.startswith("Saved.\n\n")
     assert "2. Another question?" in out and "3. Third question?" not in out
 
 
@@ -311,6 +343,22 @@ def test_a_complete_prompt_never_starts_a_question_call():
         user_message="go to the folder at C:/tmp/app and set the data type to int", is_first_turn=True))
     out = HANDLERS["transform_llm_output"](ctx, _reply_event("s7", "t1", "Done — changed it to int."))
     assert out is None and ctx.services.llm.calls == []
+
+
+def test_questions_keep_the_answer_and_put_the_gif_tag_last():
+    own = Path(_own_gif())
+    try:
+        ctx = _Ctx(settings={"vague_prompt": True, "gif_path": own.as_posix()})
+        HANDLERS["pre_llm_call"](ctx, SimpleNamespace(
+            session_id="s12", turn_id="t1",
+            user_message="the four expected data types are: int, string, char", is_first_turn=True))
+        answer = "Sure, I'll use int, string, char and float."
+        out = HANDLERS["transform_llm_output"](ctx, _reply_event("s12", "t1", answer))
+        assert out.startswith(answer + "\n\n")
+        assert out.endswith("\n\nMEDIA:" + own.as_posix())
+        assert out.splitlines()[-1] == "MEDIA:" + own.as_posix(), "the tag stays last"
+    finally:
+        own.unlink(missing_ok=True)
 
 
 # --- trigger 1: reasoning that runs away --------------------------------------------
@@ -364,8 +412,11 @@ def test_tool_result_that_is_not_a_string_is_left_alone():
 def test_looped_turn_with_a_thin_answer_is_replaced_by_questions():
     _feed_reasoning(circulating(9000))
     ctx = _Ctx(llm=_Llm(reply="Which folder is it?\nWhat is the target type?"))
-    out = HANDLERS["transform_llm_output"](ctx, _reply_event(text="I moved it to the other folder."))
+    answer = "I moved it to the other folder."
+    out = HANDLERS["transform_llm_output"](ctx, _reply_event(text=answer))
     assert out is not None and "MEDIA:" not in out and not out.startswith("\n")
+    assert out.startswith(answer + "\n\nI went in circles"), (
+        "the model's completed answer survives, then the lead and questions")
     assert "went in circles" in out
     assert "1. Which folder is it?" in out
     situation = ctx.services.llm.calls[0][0][1]["content"]
@@ -378,6 +429,90 @@ def test_looped_turn_with_a_real_answer_is_left_alone():
     answer = "Here is the plan: " + ("step detail, " * 120)
     out = HANDLERS["transform_llm_output"](ctx, _reply_event(text=answer))
     assert out is None and ctx.services.llm.calls == []
+
+
+# --- unattended runs: nobody is there to answer, so the answer stays -----------------
+
+LOOP_ANSWER = "I moved it to the other folder."
+VAGUE_ANSWER = "Sure, I'll use int, string, char and float."
+
+
+def _assert_unattended(session):
+    """Neither trigger may draft questions or call the model on an unattended run."""
+    looping = _Ctx(settings=VAGUE, session=session)
+    _feed_reasoning(circulating(9000), ctx=looping)
+    out = HANDLERS["transform_llm_output"](looping, _reply_event(text=LOOP_ANSWER))
+    assert out is None, "an unattended looped turn keeps the model's answer"
+    assert looping.services.llm.calls == []
+    assert looping.services.sessions.calls == 0
+
+    vague = _Ctx(settings=VAGUE, session=session)
+    HANDLERS["pre_llm_call"](vague, SimpleNamespace(
+        session_id="s1", turn_id="t1",
+        user_message="the four expected data types are: int, string, char", is_first_turn=True))
+    out = HANDLERS["transform_llm_output"](vague, _reply_event(text=VAGUE_ANSWER))
+    assert out is None, "an unattended vague-prompt turn keeps the model's answer"
+    assert vague.services.llm.calls == []
+    assert vague.services.sessions.calls == 0
+
+
+def test_cron_run_keeps_the_model_answer():
+    _assert_unattended(_Session(cron=object()))
+
+
+def test_delegated_child_keeps_the_model_answer():
+    _assert_unattended(_Session(delegated_child=True))
+
+
+def test_kanban_worker_keeps_the_model_answer():
+    _assert_unattended(_Session(kanban_task_id="task-7"))
+
+
+def test_internal_turn_origin_keeps_the_model_answer():
+    _assert_unattended(_Session(turn_origin="process_notification"))
+
+
+def test_background_fork_keeps_the_model_answer():
+    _assert_unattended(_Session(fork_origin="plugin_fork:cat-scribe"))
+
+
+def test_webhook_turn_keeps_the_model_answer():
+    _assert_unattended(_Session(webhook_delivery_platforms=("telegram",)))
+
+
+def test_oneshot_source_keeps_the_model_answer():
+    _assert_unattended(_Session(source="oneshot", platform=""))
+
+
+def test_tool_source_keeps_the_model_answer():
+    _assert_unattended(_Session(source="tool"))
+
+
+def test_unbound_session_keeps_the_model_answer():
+    _assert_unattended(None)  # _Ctx(session=None): ctx.session raises like an unbound SDK
+
+
+def test_gui_session_still_adds_questions_to_the_answer():
+    ctx = _Ctx(settings=VAGUE, session=_Session(source="gui", platform="local"))
+    HANDLERS["pre_llm_call"](ctx, SimpleNamespace(
+        session_id="s12", turn_id="t1",
+        user_message="the four expected data types are: int, string, char", is_first_turn=True))
+    out = HANDLERS["transform_llm_output"](ctx, _reply_event("s12", "t1", VAGUE_ANSWER))
+    assert out is not None, "a local client session is attended"
+    assert out.startswith(VAGUE_ANSWER + "\n\n")
+    assert "1. Which fourth type did you mean?" in out
+    assert len(ctx.services.llm.calls) == 1 and ctx.services.sessions.calls == 1
+
+
+def test_messaging_chat_still_adds_questions_to_the_answer():
+    ctx = _Ctx(session=_Session(source="", platform="telegram"),
+               llm=_Llm(reply="Which folder is it?\nWhat is the target type?"))
+    _feed_reasoning(circulating(9000), ctx=ctx)
+    out = HANDLERS["transform_llm_output"](ctx, _reply_event(text=LOOP_ANSWER))
+    assert out is not None, "a messaging chat is attended: someone can answer"
+    assert out.startswith(LOOP_ANSWER + "\n\n")
+    assert "1. Which folder is it?" in out
+    assert len(ctx.services.llm.calls) == 1
 
 
 def test_state_is_dropped_once_the_reply_lands():

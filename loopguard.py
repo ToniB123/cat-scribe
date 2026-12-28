@@ -189,7 +189,7 @@ def looks_like_questions(reply: str) -> bool:
 
 
 def loop_lead(verdict: Verdict) -> str:
-    """First line of a reply that replaces a thrashing model's guess."""
+    """The line under a thrashing model's own answer, introducing the questions."""
     return (
         f"I went in circles on this one — {verdict.chars:,} characters of thinking and "
         f"{verdict.restarts} self-corrections without settling — so I'd rather ask than guess:"
@@ -204,16 +204,16 @@ def loop_situation(verdict: Verdict) -> str:
     )
 
 
-def render_reply(questions: list[str], lead: str, tag: str) -> str:
-    """The reply shown instead of a guessed answer: the gif at the very end, after everything.
+def render_reply(questions: list[str], lead: str, tag: str, answer: str = "") -> str:
+    """The reply carrying the suggested questions: the model's own answer first (when there is
+    one), then the lead, then the numbered questions, and the gif tag at the very end.
 
-    With no gif available (``tag`` empty) the questions stand on their own, with no trailing
-    blank line.
+    With no answer and no gif available (``tag`` empty) the questions stand on their own, with
+    no trailing blank line.
     """
     numbered = "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
-    if not tag:
-        return f"{lead}\n\n{numbered}"
-    return f"{lead}\n\n{numbered}\n\n{tag}"
+    parts = [p for p in ((answer or "").strip(), lead, numbered, tag) if p]
+    return "\n\n".join(parts)
 
 
 QUESTION_SYSTEM = (
